@@ -647,21 +647,35 @@ func (r *Runnable) claim(ctx context.Context, current *resourcelock.LeaderElecti
 	return true, nil
 }
 
-// preAcquire polls tryTakeOver at a deterministic RetryPeriod cadence (no
-// jitter) until this pod holds the primary lease or ctx is cancelled. Polling
-// without jitter keeps the take-over cadence bounded by RetryPeriod rather than
-// client-go's jittered 2.2*RetryPeriod, and tryTakeOver adopts a cleanly
-// released lease, when this pod is the target primary, on the first poll
-// instead of waiting out an observation window, so a graceful failover stays
-// quick without having to inflate LeaseDuration. Whether this primary should
-// step down meanwhile is decided by monitorLeaseAge, see runLeaderElection.
+// acquisitionDelay lets the switchover target notice a clean release promptly
+// without increasing steady-state renewals. Bound the extra reads even if the
+// former primary takes a long time to shut down. A failed API call always
+// backs off for the configured interval.
+func (r *Runnable) acquisitionDelay(attempt int, err error) time.Duration {
+	const (
+		fastRetries  = 10
+		fastInterval = 500 * time.Millisecond
+	)
+	if err != nil || attempt >= fastRetries || r.observedRecord == nil {
+		return r.config.RetryPeriod
+	}
+	status := r.instance.GetClusterOrDefault().Status
+	if status.Phase != apiv1.PhaseSwitchover || status.TargetPrimary != r.instance.GetPodName() {
+		return r.config.RetryPeriod
+	}
+	return min(fastInterval, r.config.RetryPeriod)
+}
+
+// preAcquire polls without jitter until this pod holds the lease or ctx is
+// cancelled. Only tryTakeOver decides whether it is safe to claim the lease.
+// The interval between attempts is at most RetryPeriod, excluding API latency.
 func (r *Runnable) preAcquire(ctx context.Context) error {
 	contextLogger := log.FromContext(ctx).WithName("primary-lease")
 
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 
-	for {
+	for attempt := 0; ; attempt++ {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -682,7 +696,7 @@ func (r *Runnable) preAcquire(ctx context.Context) error {
 		default:
 			contextLogger.Debug("Primary lease not yet available, retrying")
 		}
-		timer.Reset(r.config.RetryPeriod)
+		timer.Reset(r.acquisitionDelay(attempt, err))
 	}
 }
 

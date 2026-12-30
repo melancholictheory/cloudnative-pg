@@ -1275,7 +1275,7 @@ func (r *InstanceReconciler) triggerRestartForDecrease(ctx context.Context, clus
 //
 // Wait long enough that a candidate primary can take over a lease whose
 // previous holder did not release cleanly, in a single Acquire call. The
-// runnable's preAcquire loop polls jitter-free every RetryPeriod and takes
+// runnable's preAcquire loop waits at most RetryPeriod between polls and takes
 // over a still-held lease once it has observed the record unchanged for a
 // full LeaseDuration. Sizing acquireTimeout to LeaseDuration +
 // 3*RetryPeriod keeps that take-over inside a single Acquire call, with

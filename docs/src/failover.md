@@ -348,12 +348,12 @@ candidate must observe the lease unchanged for a full `leaseDurationSeconds`
 before it may take over, counted from the moment the operator marks the failover
 as `pending` (or names the replica as target, in a switchover): this is what
 holds back a premature promotion while the former primary may still
-be alive. After a clean switchover (the previous primary
-released the lease), there is no such wait; the candidate simply notices the
-released lease on its next poll, so the hand-over latency is bounded by
-`retryPeriodSeconds`. Lowering `retryPeriodSeconds` speeds up switchover without
-shortening the take-over wait that guards against premature promotion, at the
-cost of more frequent lease renewals against the API server.
+be alive. During a planned switchover, the target can claim the
+lease as soon as it observes that the old primary released it. If the lease
+still has another holder, the target polls every 500 ms for up to ten retries,
+then returns to `retryPeriodSeconds`. An API error delays the next attempt by
+`retryPeriodSeconds`. These intervals exclude API response time. The faster
+polls do not change how often the primary renews the lease.
 :::
 
 :::note

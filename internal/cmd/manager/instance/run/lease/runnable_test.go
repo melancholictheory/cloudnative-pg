@@ -826,6 +826,33 @@ var _ = Describe("Runnable.tryTakeOver", func() {
 			Expect(ptr.Deref(getLease(ctx, kubeClient).Spec.HolderIdentity, "")).To(Equal(thisPod))
 		})
 
+	It("limits fast retries to the switchover target waiting for a holder", func(ctx context.Context) {
+		client := fake.NewClientset()
+		r := newRunnable(client)
+		r.config.RetryPeriod = 5 * time.Second
+		setPhase := func(phase, target string) {
+			r.instance.SetCluster(&apiv1.Cluster{Status: apiv1.ClusterStatus{
+				Phase: phase, TargetPrimary: target,
+			}})
+		}
+		setPhase(apiv1.PhaseSwitchover, thisPod)
+		Expect(r.acquisitionDelay(0, nil)).To(Equal(5 * time.Second))
+
+		putLease(ctx, client, otherPod, time.Now(), 15)
+		acquired, err := r.tryTakeOver(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(acquired).To(BeFalse())
+		Expect(r.acquisitionDelay(0, nil)).To(Equal(500 * time.Millisecond))
+		Expect(r.acquisitionDelay(9, nil)).To(Equal(500 * time.Millisecond))
+		Expect(r.acquisitionDelay(10, nil)).To(Equal(5 * time.Second))
+		Expect(r.acquisitionDelay(1, errors.New("API unavailable"))).To(Equal(5 * time.Second))
+
+		setPhase(apiv1.PhaseSwitchover, otherPod)
+		Expect(r.acquisitionDelay(1, nil)).To(Equal(5 * time.Second))
+		setPhase(apiv1.PhaseFailOver, thisPod)
+		Expect(r.acquisitionDelay(1, nil)).To(Equal(5 * time.Second))
+	})
+
 	It("converges through the polling loop once a reconcile makes this pod the target", func(ctx context.Context) {
 		kubeClient := fake.NewClientset()
 		r := newRunnable(kubeClient)
